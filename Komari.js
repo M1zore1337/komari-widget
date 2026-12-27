@@ -81,10 +81,10 @@ function supportsGlass() {
 
 // ---------------------------------------------------------------- 数据
 
-async function rpc(key, method, params) {
+async function rpc(key, method, params, timeout) {
   const request = new Request(`${CONFIG.site}/api/rpc2`);
   request.method = "POST";
-  request.timeoutInterval = 10;
+  request.timeoutInterval = timeout || 8;
   request.headers = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${key}`,
@@ -107,7 +107,7 @@ async function rpc(key, method, params) {
 /** 主题设置里的三网任务名，公开接口，不需要 Key */
 async function loadThemeSettings() {
   const request = new Request(`${CONFIG.site}/api/public`);
-  request.timeoutInterval = 10;
+  request.timeoutInterval = 6;
   const payload = await request.loadJSON();
   return (payload.data && payload.data.theme_settings) || {};
 }
@@ -172,8 +172,8 @@ const CARRIERS = [
 
 async function loadPing(key, uuid) {
   const [history, metric, settings] = await Promise.all([
-    rpc(key, "public:getPingRecords", { uuid, hours: "1" }),
-    rpc(key, "public:getPingMetricStats", { entity_id: uuid, hours: 1, max_points: 6000 }).catch(() => null),
+    rpc(key, "public:getPingRecords", { uuid, hours: "1" }, 6),
+    rpc(key, "public:getPingMetricStats", { entity_id: uuid, hours: 1, max_points: 6000 }, 6).catch(() => null),
     loadThemeSettings().catch(() => ({})),
   ]);
   const tasks = (history && history.tasks) || [];
@@ -250,23 +250,42 @@ function readCache() {
   }
 }
 
-/** 联网失败时用上一次的数据，并标出是什么时候的 */
-async function loadData(key, wanted, withPing) {
-  const old = readCache();
+/** 锁屏时可能写不了文件，不能因此丢掉刚读到的新数据 */
+function writeCache(content) {
   try {
-    const nodes = await loadNodes(key);
-    const node = pickNode(nodes, wanted);
-    const pings = (old && old.pings) || {};
-    if (withPing) {
-      pings[node.uuid] = await loadPing(key, node.uuid).catch(() => []);
-    }
-    FileManager.local().writeString(cachePath(), JSON.stringify({ at: Date.now(), nodes, pings }));
-    return { at: Date.now(), stale: false, nodes, node, ping: pings[node.uuid] || [] };
+    FileManager.local().writeString(cachePath(), JSON.stringify(content));
   } catch (error) {
-    if (error.name === "AuthError" || !old || !old.nodes) throw error;
-    const node = pickNode(old.nodes, wanted);
-    return { at: old.at, stale: true, nodes: old.nodes, node, ping: (old.pings || {})[node.uuid] || [] };
+    console.error(error);
   }
+}
+
+async function loadNodesWithRetry(key) {
+  try {
+    return await loadNodes(key);
+  } catch (error) {
+    if (error.name === "AuthError") throw error;
+    return loadNodes(key);
+  }
+}
+
+/** 联网失败时用上一次的数据，标出是什么时候的，并记下原因 */
+async function loadData(key, wanted, withPing) {
+  const old = readCache() || {};
+  const pings = old.pings || {};
+  let nodes;
+  try {
+    nodes = await loadNodesWithRetry(key);
+  } catch (error) {
+    if (error.name === "AuthError" || !old.nodes) throw error;
+    writeCache(Object.assign({}, old, { failure: { at: Date.now(), message: String(error.message || error) } }));
+    const node = pickNode(old.nodes, wanted);
+    return { at: old.at, stale: true, nodes: old.nodes, node, ping: pings[node.uuid] || [] };
+  }
+  const node = pickNode(nodes, wanted);
+  const at = Date.now();
+  if (withPing) pings[node.uuid] = await loadPing(key, node.uuid).catch(() => pings[node.uuid] || []);
+  writeCache({ at, nodes, pings, failure: old.failure });
+  return { at, stale: false, nodes, node, ping: pings[node.uuid] || [] };
 }
 
 // ---------------------------------------------------------------- 格式化
@@ -643,29 +662,88 @@ function drawMedium(widget, data, baseColors, size) {
   widget.addSpacer();
 }
 
-/** 小号：给锁屏用 */
+/** 🇺🇸 → US。锁屏去色后国旗只剩一块白斑 */
+function regionCode(region) {
+  return [...region]
+    .map((char) => char.codePointAt(0) - 0x1f1e6)
+    .filter((index) => index >= 0 && index < 26)
+    .map((index) => String.fromCharCode(65 + index))
+    .join("");
+}
+
+/** 一条线路：名称、延迟走势、延迟、丢包。竖条越高延迟越大，不靠颜色也能看懂 */
+function addPingRow(parent, item, colors, k, width) {
+  const line = row(parent, width, 12 * k);
+  const cell = (length, right) => {
+    const box = row(line, length * k, 12 * k);
+    if (right) box.addSpacer();
+    return box;
+  };
+  const label = cell(22);
+  addText(label, item.label, Font.systemFont(9.5 * k), colors.muted);
+  label.addSpacer();
+
+  const bars = line.addStack();
+  bars.layoutHorizontally();
+  bars.bottomAlignContent();
+  bars.size = new Size(43 * k, 9 * k);
+  for (const [index, point] of item.history.entries()) {
+    if (index) bars.addSpacer(0.6 * k);
+    const bar = bars.addStack();
+    const level = point.latency === null ? 0 : Math.min(1, point.latency / 250);
+    bar.size = new Size(1.5 * k, Math.max(1.5, 9 * level) * k);
+    bar.backgroundColor = colors[latencySignal(point.latency)];
+  }
+  bars.addSpacer();
+  line.addSpacer();
+  addText(cell(33, true), `${Math.round(item.latency)}ms`, Font.semiboldSystemFont(9.5 * k), colors.text, 0.7);
+  addText(cell(26, true), `${item.loss > 0 && item.loss < 10 ? item.loss.toFixed(1) : Math.round(item.loss)}%`, Font.systemFont(9.5 * k), colors.muted, 0.7);
+}
+
+/** 小号：给锁屏用。四项指标、三网延迟和丢包、网速 */
 function drawSmall(widget, data, colors, size) {
-  const { node } = data;
+  const { node, ping } = data;
   const k = size.width / 155;
   const width = size.width - 26 * k;
   const metrics = metricsOf(node);
-  widget.setPadding(12 * k, 13 * k, 12 * k, 13 * k);
-  addHeader(widget, node, colors, k, width);
-  widget.addSpacer(7 * k);
-  if (node.online) {
-    [metrics.cpu, metrics.memory, metrics.disk].forEach((metric, index) => {
-      if (index) widget.addSpacer(6 * k);
-      addMetric(widget, metric, colors, k, width, false);
-    });
-  } else {
+  widget.setPadding(11 * k, 13 * k, 11 * k, 13 * k);
+
+  const header = row(widget, width, 16 * k);
+  addIcon(header, node.online ? "circle.fill" : "xmark.circle.fill", (node.online ? 8 : 12) * k, node.online ? colors.success : colors.error);
+  header.addSpacer(5 * k);
+  addText(header, node.name, Font.boldSystemFont(13 * k), colors.text, 0.8);
+  header.addSpacer(4 * k);
+  header.addSpacer();
+  const uptime = node.online ? `${Math.floor(node.uptime / 86400)} 天` : "离线";
+  addText(header, [regionCode(node.region), uptime].filter(Boolean).join(" · "), Font.systemFont(9.5 * k), colors.muted);
+
+  if (!node.online) {
+    widget.addSpacer(7 * k);
     addText(widget, "离线", Font.boldSystemFont(24 * k), colors.error);
     widget.addSpacer(3 * k);
     addText(widget, `最后更新 ${formatDateTime(node.lastSeen)}`, Font.systemFont(10 * k), colors.muted, 0.7);
+  } else {
+    const gap = 10 * k;
+    const half = (width - gap) / 2;
+    [[metrics.cpu, metrics.memory], [metrics.disk, metrics.traffic]].forEach((pair) => {
+      widget.addSpacer(5 * k);
+      const line = row(widget, width);
+      addMetric(line, pair[0], colors, k * 0.92, half, false);
+      line.addSpacer(gap);
+      addMetric(line, pair[1], colors, k * 0.92, half, false);
+    });
+    if (ping.length) {
+      widget.addSpacer(6 * k);
+      for (const item of ping) addPingRow(widget, item, colors, k, width);
+    } else {
+      widget.addSpacer(8 * k);
+      addText(widget, `流量 ${metrics.traffic.sub}`, Font.systemFont(9.5 * k), colors.muted, 0.7);
+    }
   }
   widget.addSpacer();
-  const foot = row(widget, width, 13 * k);
+  const foot = row(widget, width, 12 * k);
   if (node.online) {
-    addText(foot, `↑${formatShort(node.netOut)} ↓${formatShort(node.netIn)}`, Font.mediumSystemFont(10 * k), colors.text, 0.7);
+    addText(foot, `↑${formatShort(node.netOut)} ↓${formatShort(node.netIn)}`, Font.mediumSystemFont(9.5 * k), colors.text, 0.7);
   }
   foot.addSpacer();
   addText(foot, `${data.stale ? "旧 " : ""}${formatTime(data.at)}`, Font.systemFont(9.5 * k), colors.muted);
@@ -740,11 +818,13 @@ async function createWidget(family, wanted, onError) {
   // App 预览没有壁纸可透，透明背景只会变成一片白
   const glass = CONFIG.glass && config.runsInWidget && supportsGlass();
   const colors = makePalette(small, glass);
+  // 锁屏上暗的字会变淡，浅色壁纸上看不清，次要文字也用亮色
+  if (small) colors.muted = new Color("#ffffff", 0.85);
   if (!accessory) applyBackground(widget, small, glass);
   try {
     if (!Keychain.contains(KEY_NAME)) throw new Error("请先在 Scriptable 里运行一次并填写 Key");
     const large = !accessory && !small && family !== "medium";
-    const data = await loadData(Keychain.get(KEY_NAME), wanted, large);
+    const data = await loadData(Keychain.get(KEY_NAME), wanted, large || small);
     if (accessory) drawAccessory(widget, data, family);
     else if (small) drawSmall(widget, data, colors, widgetSize(family));
     else if (large) drawLarge(widget, data, colors, widgetSize("large"));
@@ -803,6 +883,8 @@ async function runInApp() {
   ];
   const menu = new Alert();
   menu.title = "Komari 小组件";
+  const failure = (readCache() || {}).failure;
+  if (failure) menu.message = `最近一次刷新失败：${formatDateTime(failure.at)}\n${failure.message}`;
   previews.forEach(([title]) => menu.addAction(`预览${title}`));
   menu.addAction("更换 Key");
   menu.addDestructiveAction("删除 Key 和缓存");
