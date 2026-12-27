@@ -61,3 +61,7 @@
 
 - [Komari](https://github.com/komari-monitor/komari)
 - [Komari-Glass](https://github.com/imengying/Komari-Glass)，MIT 许可证，见 [LICENSE-Komari-Glass](LICENSE-Komari-Glass)
+
+## 许可证
+
+[MIT](LICENSE)
