@@ -1034,7 +1034,8 @@ function addPingRow(parent, item, colors, k, width) {
 
   const bars = line.addStack();
   bars.layoutHorizontally();
-  bars.bottomAlignContent();
+  // 和文字同一条中线。贴底的话，竖条矮的时候会显得旁边的数字偏高
+  bars.centerAlignContent();
   bars.size = new Size(40 * k, 9 * k);
   bars.addSpacer(2 * k);
   let used = 2 * k;
