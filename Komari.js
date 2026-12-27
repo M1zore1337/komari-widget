@@ -16,6 +16,9 @@ const CONFIG = {
   glass: true,
   // 默认信息档位：简约 / 标准 / 详细
   level: "详细",
+  // 点卡片做什么：刷新 / 网站。选“网站”时，点时间旁的 ↻ 仍可刷新
+  // 锁屏长条、圆形、单行不支持点击刷新，总是打开网站
+  tap: "刷新",
   // 最快多少分钟刷新一次，实际间隔由系统决定
   refreshMinutes: 10,
 };
@@ -305,7 +308,7 @@ async function loadData(key, wanted, count, withPing) {
   const pings = old.pings || {};
   const build = (at, stale, nodes, reason) => {
     const cards = pickNodes(nodes, wanted, count).map((node) => ({ node, ping: pings[node.uuid] || [] }));
-    return Object.assign({ at, stale, nodes, cards, reason }, cards[0]);
+    return Object.assign({ at, stale, nodes, cards, reason, wholeTap: false }, cards[0]);
   };
   let nodes;
   try {
@@ -688,7 +691,8 @@ function addRefreshTime(parent, data, colors, k, size, note) {
   const button = row(parent, 0, size * 1.7 * k);
   const color = data.stale ? colors.warningText || colors.warning : colors.muted;
   if (typeof button.setAction === "function") {
-    button.setAction("刷新", { id: "refresh" });
+    // 整张卡片已经是刷新键时，这里只留图标
+    if (!data.wholeTap) button.setAction("刷新", { id: "refresh" });
     addIcon(button, "arrow.clockwise", size * 0.95 * k, color);
     button.addSpacer(3 * k);
   }
@@ -1199,28 +1203,41 @@ async function createWidget(family, parameter, onError) {
   const colors = makePalette(alwaysDark, glass);
   if (alwaysDark) colors.muted = colors.warningText = new Color("#ffffff", 0.85);
   if (!accessory) applyBackground(widget, alwaysDark, glass);
+  const size = widgetSize(family);
+  let root = widget;
+  let wholeTap = false;
+  if (!accessory && CONFIG.tap === "刷新") {
+    const card = column(widget, size.width, size.height);
+    // 旧版 Scriptable 没有这个接口，退回点击打开网站
+    if (typeof card.setAction === "function") {
+      card.setAction("刷新", { id: "refresh" });
+      wholeTap = true;
+    }
+    widget.setPadding(0, 0, 0, 0);
+    root = card;
+  }
   try {
     if (!Keychain.contains(KEY_NAME)) throw new Error("请先在 Scriptable 里运行一次并填写 Key");
     const extra = family.startsWith("extraLarge");
     // 用不到延迟走势的版式不去请求，刷新更快也更不容易超时
     const withPing = extra || family === "large" ? level !== "简约" : !accessory && level === "详细";
     const data = await loadData(Keychain.get(KEY_NAME), name, extra ? 2 : 1, withPing);
-    const size = widgetSize(family);
+    data.wholeTap = wholeTap;
     if (family === "accessoryRectangular") drawRectangular(widget, data, level);
     else if (family === "accessoryCircular") drawCircular(widget, data, metric);
     else if (family === "accessoryInline") drawInline(widget, data, level);
-    else if (small) drawSmall(widget, data, colors, size, level);
-    else if (family === "medium") drawMedium(widget, data, colors, size, level);
-    else if (family === "extraLarge") drawExtraLarge(widget, data, colors, size, level);
-    else if (family === "extraLargePortrait") drawPortrait(widget, data, colors, size, level);
-    else drawLarge(widget, data, colors, size, level);
+    else if (small) drawSmall(root, data, colors, size, level);
+    else if (family === "medium") drawMedium(root, data, colors, size, level);
+    else if (family === "extraLarge") drawExtraLarge(root, data, colors, size, level);
+    else if (family === "extraLargePortrait") drawPortrait(root, data, colors, size, level);
+    else drawLarge(root, data, colors, size, level);
   } catch (error) {
     console.error(error);
     if (onError) onError(error);
     const color = accessory ? accessoryInk() : colors.text;
-    if (!accessory) widget.setPadding(14, 14, 14, 14);
-    addText(widget, "Komari", Font.boldSystemFont(13), color);
-    const message = widget.addText(String(error.message || error));
+    if (!accessory) root.setPadding(14, 14, 14, 14);
+    addText(root, "Komari", Font.boldSystemFont(13), color);
+    const message = root.addText(String(error.message || error));
     message.font = Font.systemFont(11);
     message.textColor = color;
     message.minimumScaleFactor = 0.7;
