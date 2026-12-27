@@ -195,10 +195,11 @@ const CARRIERS = [
   { label: "联通", color: "#60a5fa", setting: "unicomPingTaskName", alias: /联通|unicom|cucc/i },
 ];
 
-async function loadPing(key, uuid, settings) {
-  const [history, metric] = await Promise.all([
+async function loadPing(key, uuid, settingsTask) {
+  const [history, metric, settings] = await Promise.all([
     rpc(key, "public:getPingRecords", { uuid, hours: "1" }, 6),
     rpc(key, "public:getPingMetricStats", { entity_id: uuid, hours: 1, max_points: 6000 }, 6).catch(() => null),
+    settingsTask,
   ]);
   const tasks = (history && history.tasks) || [];
   const records = (history && history.records) || [];
@@ -308,34 +309,63 @@ function shortReason(error) {
   return text.slice(0, 16);
 }
 
-/** 联网失败时用上一次的数据，标出是什么时候的，并记下原因 */
-async function loadData(key, wanted, count, withPing) {
+// 点一次卡片，系统会先执行动作、再重画卡片，脚本连着跑两遍。这段时间内的结果直接沿用
+const REUSE_MS = 20000;
+
+/** 联网失败时用上一次的数据，并记下原因。force 为真时一定重新请求 */
+async function loadData(key, wanted, count, withPing, force) {
   const old = readCache() || {};
   const pings = old.pings || {};
-  const build = (at, stale, nodes, reason) => {
+  const pingTimes = old.pingTimes || {};
+  const recent = (time) => Math.abs(Date.now() - (time || 0)) < REUSE_MS;
+  const build = (at, nodes, reason) => {
     const cards = pickNodes(nodes, wanted, count).map((node) => ({ node, ping: pings[node.uuid] || [] }));
-    return Object.assign({ at, stale, nodes, cards, reason, wholeTap: false }, cards[0]);
+    return Object.assign({ at, stale: Boolean(reason), nodes, cards, reason: reason || "", wholeTap: false }, cards[0]);
   };
+
+  if (!force && old.nodes) {
+    const { failure } = old;
+    if (failure && failure.at > old.at && recent(failure.at)) return build(old.at, old.nodes, shortReason(failure));
+    const complete = !withPing || pickNodes(old.nodes, wanted, count).every((node) => recent(pingTimes[node.uuid]));
+    if (recent(old.at) && complete) return build(old.at, old.nodes);
+  }
+
+  // 节点列表通常没变，先按上次的结果把延迟一起请求，不必排队等
+  const settingsTask = withPing ? loadThemeSettings().catch(() => ({})) : null;
+  const pingTasks = {};
+  const startPing = (node) => {
+    if (!pingTasks[node.uuid]) pingTasks[node.uuid] = loadPing(key, node.uuid, settingsTask).catch(() => null);
+    return pingTasks[node.uuid];
+  };
+  if (withPing && old.nodes) {
+    try {
+      pickNodes(old.nodes, wanted, count).forEach(startPing);
+    } catch (error) {
+      // 上次的列表里没有这个节点，等新列表回来再请求
+    }
+  }
+
   let nodes;
   try {
     nodes = await loadNodesWithRetry(key);
   } catch (error) {
     if (error.name === "AuthError" || !old.nodes) throw error;
-    writeCache(Object.assign({}, old, { failure: { at: Date.now(), message: String(error.message || error) } }));
-    return build(old.at, true, old.nodes, shortReason(error));
+    const message = String(error.message || error);
+    writeCache(Object.assign({}, old, { failure: { at: Date.now(), message } }));
+    return build(old.at, old.nodes, shortReason(error));
   }
   const at = Date.now();
-  const picked = pickNodes(nodes, wanted, count);
   if (withPing) {
-    const settings = await loadThemeSettings().catch(() => ({}));
     await Promise.all(
-      picked.map(async (node) => {
-        pings[node.uuid] = await loadPing(key, node.uuid, settings).catch(() => pings[node.uuid] || []);
+      pickNodes(nodes, wanted, count).map(async (node) => {
+        const rows = await startPing(node);
+        if (rows) pings[node.uuid] = rows;
+        pingTimes[node.uuid] = Date.now();
       })
     );
   }
-  writeCache({ at, nodes, pings, failure: old.failure });
-  return build(at, false, nodes);
+  writeCache({ at, nodes, pings, pingTimes, failure: old.failure });
+  return build(at, nodes);
 }
 
 // ---------------------------------------------------------------- 格式化
@@ -522,10 +552,13 @@ function addChips(parent, data, colors, k, width) {
   const billing = billingOf(node);
   const chips = row(parent, width, 17 * k);
   addChip(chips, node.online ? `在线 ${Math.floor(node.uptime / 86400)} 天` : `离线 · ${formatDateTime(node.lastSeen)}`, colors, k);
-  chips.addSpacer(6 * k);
-  addRefreshTime(chips, data, colors, k, 10, `${formatTime(data.at)}${data.stale ? ` 的数据 · ${data.reason}` : ""}`);
+  addReason(chips, data, colors, k, 10);
   chips.addSpacer();
-  if (billing) addChip(chips, billing.price, colors, k);
+  addUpdateTime(chips, data, colors, k, 10);
+  if (billing) {
+    chips.addSpacer(8 * k);
+    addChip(chips, billing.price, colors, k);
+  }
 }
 
 function metricsOf(node) {
@@ -685,23 +718,42 @@ function addMetricGrid(parent, metrics, width, gap, rowGap, add) {
 
 /** 数据过期时网速没有意义，改为写明刷新失败的原因 */
 function speedOrReason(data) {
-  return data.stale ? `刷新失败：${data.reason}` : speedText(data.node);
+  return data.stale ? `失败：${data.reason}` : speedText(data.node);
 }
 
 function speedText(node) {
   return `↑${formatShort(node.netOut)} ↓${formatShort(node.netIn)}`;
 }
 
-/** 更新时间。点卡片是打开网站时，前面加 ↻ 作为刷新键；整张卡片都能刷新时只显示时间 */
-function addRefreshTime(parent, data, colors, k, size, note) {
-  const button = row(parent, 0, size * 1.7 * k);
+/**
+ * 数据有多旧，如“+3分钟”“+2小时”，刷新成功就回到“+1分钟”。
+ * 卡片刷完就不再运行脚本，写死的“3分钟前”会一直停在那里，所以用系统会自己更新的样式，加号是它自带的。
+ * 这种文字会占满可用宽度，放进固定宽度的格子里靠右。
+ * 点卡片是打开网站时，后面加 ↻ 作为刷新键。
+ */
+function addUpdateTime(parent, data, colors, k, size) {
   const color = data.stale ? colors.warningText || colors.warning : colors.muted;
-  if (!data.wholeTap && typeof button.setAction === "function") {
-    button.setAction("刷新", { id: "refresh" });
-    addIcon(button, "arrow.clockwise", size * 0.95 * k, color);
-    button.addSpacer(3 * k);
+  const box = row(parent, 54 * k, size * 1.7 * k);
+  // 系统在第一分钟里会按秒跳，提前一分钟起算就只显示分钟和小时：不满一分钟算“+1分钟”
+  const age = box.addDate(new Date(data.at - 61000));
+  age.applyOffsetStyle();
+  age.font = Font.systemFont(size * k);
+  age.textColor = color;
+  age.lineLimit = 1;
+  age.minimumScaleFactor = 0.6;
+  age.rightAlignText();
+  if (!data.wholeTap && typeof box.setAction === "function") {
+    box.setAction("刷新", { id: "refresh" });
+    box.addSpacer(3 * k);
+    addIcon(box, "arrow.clockwise", size * 0.95 * k, color);
   }
-  addText(button, note || timeText(data), Font.systemFont(size * k), color, 0.7);
+}
+
+/** 刷新失败时写明原因 */
+function addReason(parent, data, colors, k, size) {
+  if (!data.stale) return;
+  parent.addSpacer(6 * k);
+  addText(parent, `刷新失败：${data.reason}`, Font.systemFont(size * k), colors.warningText || colors.warning, 0.6);
 }
 
 function timeText(data) {
@@ -815,8 +867,9 @@ function addMediumHeader(parent, data, colors, k, width) {
   addText(header, node.name, Font.boldSystemFont(14 * k), colors.text, 0.8);
   header.addSpacer(8 * k);
   addChip(header, node.online ? `在线 ${Math.floor(node.uptime / 86400)} 天` : `离线 · ${formatDateTime(node.lastSeen)}`, colors, k);
+  addReason(header, data, colors, k, 10);
   header.addSpacer();
-  addRefreshTime(header, data, colors, k, 10);
+  addUpdateTime(header, data, colors, k, 10);
   if (node.region) {
     header.addSpacer(7 * k);
     addText(header, node.region, Font.systemFont(14 * k), colors.text);
@@ -911,7 +964,7 @@ function drawMedium(box, data, baseColors, size, level) {
   box.addSpacer();
   if (level === "简约") {
     const foot = row(box, width, 14 * k);
-    addText(foot, speedOrReason(data), Font.mediumSystemFont(11 * k), colors.text);
+    addText(foot, speedText(node), Font.mediumSystemFont(11 * k), colors.text);
     foot.addSpacer();
     addText(foot, metrics.traffic.sub, Font.systemFont(11 * k), colors.muted, 0.7);
   } else {
@@ -1048,7 +1101,7 @@ function drawSmall(widget, data, colors, size, level) {
   const foot = row(widget, width, 16 * k);
   if (node.online || data.stale) addText(foot, speedOrReason(data), Font.mediumSystemFont(9.5 * k), colors.text, 0.7);
   foot.addSpacer();
-  addRefreshTime(foot, data, colors, k, 9.5);
+  addUpdateTime(foot, data, colors, k, 9.5);
 }
 
 // ---- 锁屏长条、圆形、单行
@@ -1226,7 +1279,9 @@ async function createWidget(family, parameter, onError) {
     const extra = family.startsWith("extraLarge");
     // 用不到延迟走势的版式不去请求，刷新更快也更不容易超时
     const withPing = extra || family === "large" ? level !== "简约" : !accessory && level === "详细";
-    const data = await loadData(Keychain.get(KEY_NAME), name, extra ? 2 : 1, withPing);
+    // 点击卡片或在 App 里预览时一定取新数据
+    const force = !config.runsInWidget || Boolean(args["widgetAction"]);
+    const data = await loadData(Keychain.get(KEY_NAME), name, extra ? 2 : 1, withPing, force);
     data.wholeTap = wholeTap;
     if (family === "accessoryRectangular") drawRectangular(widget, data, level);
     else if (family === "accessoryCircular") drawCircular(widget, data, metric);
