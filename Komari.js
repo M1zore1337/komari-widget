@@ -288,13 +288,23 @@ function pickNodes(nodes, wanted, count) {
   return [first, ...nodes.filter((node) => node !== first)].slice(0, count);
 }
 
+/** 把系统报错缩成卡片放得下的几个字 */
+function shortReason(error) {
+  const text = String((error && error.message) || error);
+  if (/timed? ?out|超时/i.test(text)) return "超时";
+  if (/offline|internet connection|断开|网络连接/i.test(text)) return "没网络";
+  if (/ssl|tls|secure|安全连接/i.test(text)) return "加密连接失败";
+  if (/host|dns|服务器/i.test(text)) return "连不上面板";
+  return text.slice(0, 16);
+}
+
 /** 联网失败时用上一次的数据，标出是什么时候的，并记下原因 */
 async function loadData(key, wanted, count, withPing) {
   const old = readCache() || {};
   const pings = old.pings || {};
-  const build = (at, stale, nodes) => {
+  const build = (at, stale, nodes, reason) => {
     const cards = pickNodes(nodes, wanted, count).map((node) => ({ node, ping: pings[node.uuid] || [] }));
-    return Object.assign({ at, stale, nodes, cards }, cards[0]);
+    return Object.assign({ at, stale, nodes, cards, reason }, cards[0]);
   };
   let nodes;
   try {
@@ -302,7 +312,7 @@ async function loadData(key, wanted, count, withPing) {
   } catch (error) {
     if (error.name === "AuthError" || !old.nodes) throw error;
     writeCache(Object.assign({}, old, { failure: { at: Date.now(), message: String(error.message || error) } }));
-    return build(old.at, true, old.nodes);
+    return build(old.at, true, old.nodes, shortReason(error));
   }
   const at = Date.now();
   const picked = pickNodes(nodes, wanted, count);
@@ -503,7 +513,7 @@ function addChips(parent, data, colors, k, width) {
   const chips = row(parent, width, 17 * k);
   addChip(chips, node.online ? `在线 ${Math.floor(node.uptime / 86400)} 天` : `离线 · ${formatDateTime(node.lastSeen)}`, colors, k);
   chips.addSpacer(6 * k);
-  addText(chips, `${data.stale ? "旧数据 " : ""}${formatTime(data.at)}`, Font.systemFont(10 * k), data.stale ? colors.warning : colors.muted);
+  addText(chips, `${formatTime(data.at)}${data.stale ? ` 的数据 · ${data.reason}` : ""}`, Font.systemFont(10 * k), data.stale ? colors.warning : colors.muted);
   chips.addSpacer();
   if (billing) addChip(chips, billing.price, colors, k);
 }
@@ -659,6 +669,11 @@ function addMetricGrid(parent, metrics, width, gap, rowGap, add) {
     line.addSpacer(gap);
     add(line, pair[1], half);
   });
+}
+
+/** 数据过期时网速没有意义，改为写明刷新失败的原因 */
+function speedOrReason(data) {
+  return data.stale ? `刷新失败：${data.reason}` : speedText(data.node);
 }
 
 function speedText(node) {
@@ -874,7 +889,7 @@ function drawMedium(box, data, baseColors, size, level) {
   box.addSpacer();
   if (level === "简约") {
     const foot = row(box, width, 14 * k);
-    addText(foot, speedText(node), Font.mediumSystemFont(11 * k), colors.text);
+    addText(foot, speedOrReason(data), Font.mediumSystemFont(11 * k), colors.text);
     foot.addSpacer();
     addText(foot, metrics.traffic.sub, Font.systemFont(11 * k), colors.muted, 0.7);
   } else {
@@ -993,7 +1008,8 @@ function drawSmall(widget, data, colors, size, level) {
     addBigMetric(line, metrics.memory, colors, k, half, 25);
     widget.addSpacer();
     addMetric(widget, metrics.traffic, colors, k, width, false);
-  } else if (level === "标准") {
+  } else if (level === "标准" || !ping.length) {
+    // 详细版暂时没有延迟数据时也用这个排法，不留空
     widget.addSpacer();
     addMetricGrid(widget, metrics, width, 11 * k, () => widget.addSpacer(), (line, metric, half) =>
       addMetric(line, metric, colors, k, half, true, true)
@@ -1004,13 +1020,12 @@ function drawSmall(widget, data, colors, size, level) {
       addMetric(line, metric, colors, k * 0.92, half, false)
     );
     widget.addSpacer(6 * k);
-    if (ping.length) for (const item of ping) addPingRow(widget, item, colors, k, width);
-    else textRow(widget, `流量 ${metrics.traffic.sub}`, Font.systemFont(9.5 * k), colors.muted, width, 12 * k, 0.7);
+    for (const item of ping) addPingRow(widget, item, colors, k, width);
   }
 
   widget.addSpacer();
   const foot = row(widget, width, 12 * k);
-  if (node.online) addText(foot, speedText(node), Font.mediumSystemFont(9.5 * k), colors.text, 0.7);
+  if (node.online || data.stale) addText(foot, speedOrReason(data), Font.mediumSystemFont(9.5 * k), colors.text, 0.7);
   foot.addSpacer();
   addText(foot, timeText(data), Font.systemFont(9.5 * k), colors.muted);
 }
@@ -1047,7 +1062,7 @@ function drawRectangular(widget, data, level) {
     const now = node.pingNow;
     add(`流量 ${whole(metrics.traffic)}${now ? `  延迟 ${Math.round(now.latency)}ms  丢包 ${Math.round(now.loss)}%` : ""}`);
   }
-  add(`${speedText(node)}  ${timeText(data)}`);
+  add(`${speedOrReason(data)}  ${timeText(data)}`);
 }
 
 /** 圆环图。Scriptable 没有画弧线的接口，用短线段拼 */
