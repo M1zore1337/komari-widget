@@ -2,15 +2,13 @@
 // 布局、配色和阈值取自 Komari-Glass 主题：https://github.com/imengying/Komari-Glass
 //
 // 小组件参数（长按小组件 → 编辑 → Parameter）：
-//   节点名         Tokyo          留空则显示排在最前面的节点
-//   加信息档位     Tokyo 简约     可选 简约 / 标准 / 详细，不写则用下面 CONFIG.level
-//   小号用白字     Tokyo 白字     默认跟中号一样随系统深浅色变化，壁纸偏深时可以固定成白字
-//   圆形选指标     Tokyo 内存     可选 CPU / 内存 / 硬盘 / 流量
+//   节点名         Tokyo        留空则显示排在最前面的节点
+//   加信息档位     Tokyo 简约   可选 简约 / 标准 / 详细，不写则用下面 CONFIG.level
+//   小号用白字     Tokyo 白字   默认跟中号一样随系统深浅色变化，壁纸偏深时可以固定成白字
+//   圆形选指标     Tokyo 内存   可选 CPU / 内存 / 硬盘 / 流量
 //   超大号同时显示两台，参数里写的那台排在前面
 
 const CONFIG = {
-  // 面板地址，结尾不要带斜杠
-  site: "https://komari.example.com",
   // true：液态玻璃，透出壁纸（需 iPadOS 27.2 以上，低版本自动改用主题底色）
   // false：始终使用主题底色
   glass: true,
@@ -23,7 +21,15 @@ const CONFIG = {
   refreshMinutes: 10,
 };
 
+// 面板地址和 API Key 在首次运行时填写，存在本机钥匙串里，不写进脚本
 const KEY_NAME = "komari-widget.api-key";
+const SITE_NAME = "komari-widget.site";
+
+let panelSite = Keychain.contains(SITE_NAME) ? Keychain.get(SITE_NAME) : "";
+
+function isConfigured() {
+  return Boolean(panelSite) && Keychain.contains(KEY_NAME);
+}
 
 // ---------------------------------------------------------------- 配色
 
@@ -92,7 +98,7 @@ function supportsGlass() {
 // ---------------------------------------------------------------- 数据
 
 async function rpc(key, method, params, timeout) {
-  const request = new Request(`${CONFIG.site}/api/rpc2`);
+  const request = new Request(`${panelSite}/api/rpc2`);
   request.method = "POST";
   request.timeoutInterval = timeout || 8;
   request.headers = {
@@ -116,7 +122,7 @@ async function rpc(key, method, params, timeout) {
 
 /** 主题设置里的三网任务名，公开接口，不需要 Key */
 async function loadThemeSettings() {
-  const request = new Request(`${CONFIG.site}/api/public`);
+  const request = new Request(`${panelSite}/api/public`);
   request.timeoutInterval = 6;
   const payload = await request.loadJSON();
   return (payload.data && payload.data.theme_settings) || {};
@@ -1185,7 +1191,7 @@ function applyBackground(widget, alwaysDark, glass) {
 
 function newWidget() {
   const widget = new ListWidget();
-  widget.url = CONFIG.site;
+  if (panelSite) widget.url = panelSite;
   widget.spacing = 0;
   widget.refreshAfterDate = new Date(Date.now() + CONFIG.refreshMinutes * 60000);
   return widget;
@@ -1216,7 +1222,7 @@ async function createWidget(family, parameter, onError) {
     root = card;
   }
   try {
-    if (!Keychain.contains(KEY_NAME)) throw new Error("请先在 Scriptable 里运行一次并填写 Key");
+    if (!isConfigured()) throw new Error("请先在 Scriptable 里运行一次，填写面板地址和 Key");
     const extra = family.startsWith("extraLarge");
     // 用不到延迟走势的版式不去请求，刷新更快也更不容易超时
     const withPing = extra || family === "large" ? level !== "简约" : !accessory && level === "详细";
@@ -1254,21 +1260,47 @@ async function tell(title, message) {
   await alert.presentAlert();
 }
 
-async function askForKey() {
+/** 补上 https://，去掉路径和结尾的斜杠 */
+function normalizeSite(text) {
+  const site = text.trim();
+  const match = (/^https?:\/\//i.test(site) ? site : `https://${site}`).match(/^https?:\/\/[^\/\s?#]+/i);
+  return site && match ? match[0] : "";
+}
+
+function removeCache() {
+  const files = FileManager.local();
+  if (files.fileExists(cachePath())) files.remove(cachePath());
+}
+
+/** 先试连，成功才保存 */
+async function askForSetup() {
+  const hasKey = Keychain.contains(KEY_NAME);
   const alert = new Alert();
-  alert.title = "填写 Komari API Key";
-  alert.message = "只需要勾选 nodes:read 权限。Key 只存在这台设备的钥匙串里。";
-  alert.addSecureTextField("kmk_…");
+  alert.title = "连接 Komari 面板";
+  alert.message = `Key 只需要勾选 nodes:read 权限。地址和 Key 只存在这台设备的钥匙串里。${hasKey ? "\nKey 留空则沿用已保存的。" : ""}`;
+  alert.addTextField("https://komari.example.com", panelSite);
+  alert.addSecureTextField(hasKey ? "Key（留空则不变）" : "kmk_…");
   alert.addAction("保存");
   alert.addCancelAction("取消");
   if ((await alert.presentAlert()) !== 0) return false;
-  const key = alert.textFieldValue(0).trim();
+
+  const previous = panelSite;
+  const site = normalizeSite(alert.textFieldValue(0));
+  const typed = alert.textFieldValue(1).trim();
   try {
+    if (!site) throw new Error("请填写面板地址");
+    // 换了面板就必须重新填 Key，避免把旧 Key 发给别的网站
+    if (!typed && !(hasKey && (!previous || site === previous))) throw new Error("请填写 Key");
+    const key = typed || Keychain.get(KEY_NAME);
+    panelSite = site;
     const nodes = await loadNodes(key);
+    if (site !== previous) removeCache();
+    Keychain.set(SITE_NAME, site);
     Keychain.set(KEY_NAME, key);
     await tell("连接成功", `读到 ${nodes.length} 个节点：${nodes.map((node) => node.name).join("、")}`);
     return true;
   } catch (error) {
+    panelSite = previous;
     await tell("没有保存", String(error.message || error));
     return false;
   }
@@ -1284,7 +1316,7 @@ async function choose(title, message, options) {
 }
 
 async function runInApp() {
-  if (!Keychain.contains(KEY_NAME) && !(await askForKey())) return;
+  if (!isConfigured() && !(await askForSetup())) return;
   const sample = new ListWidget();
   const previews = [
     ["小号（锁屏可用）", "small", "presentSmall"],
@@ -1299,16 +1331,15 @@ async function runInApp() {
 
   const { failure } = readCache() || {};
   const note = failure ? `最近一次刷新失败：${formatDateTime(failure.at)}\n${failure.message}` : "";
-  const choice = await choose("Komari 小组件", note, [...previews.map(([title]) => `预览${title}`), "更换 Key", "删除 Key 和缓存"]);
+  const choice = await choose("Komari 小组件", note, [...previews.map(([title]) => `预览${title}`), "修改地址和 Key", "删除地址、Key 和缓存"]);
   if (choice < 0) return;
   if (choice === previews.length) {
-    await askForKey();
+    await askForSetup();
     return;
   }
   if (choice > previews.length) {
-    Keychain.remove(KEY_NAME);
-    const files = FileManager.local();
-    if (files.fileExists(cachePath())) files.remove(cachePath());
+    for (const name of [KEY_NAME, SITE_NAME]) if (Keychain.contains(name)) Keychain.remove(name);
+    removeCache();
     return;
   }
 
