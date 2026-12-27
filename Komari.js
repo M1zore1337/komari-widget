@@ -41,7 +41,7 @@ const GLASS_OVERRIDES = {
   track: ["#11191f", 0.14, "#ffffff", 0.2],
   panel: ["#ffffff", 0.22, "#ffffff", 0.09],
   chip: ["#ffffff", 0.3, "#ffffff", 0.13],
-  muted: ["#3d4950", 1, "#c6cecc", 1],
+  muted: ["#2a353b", 1, "#e4e9e7", 1],
 };
 
 const BACKGROUND = {
@@ -60,7 +60,18 @@ function makePalette(alwaysDark, glass) {
       ? darkColor
       : Color.dynamic(new Color(light, lightAlpha), darkColor);
   }
+  // 玻璃底上彩色小字看不清，只给图标上色
+  palette.upText = glass ? palette.text : palette.success;
+  palette.downText = glass ? palette.text : palette.info;
   return palette;
+}
+
+/** 离线后数据已不可信，进度条和竖条都变灰，只有离线标记保持红色 */
+function dimmed(colors) {
+  const gray = {};
+  for (const name of ["success", "info", "warning", "upText", "downText", "text"]) gray[name] = colors.muted;
+  for (const name of ["signal1", "signal2", "signal3", "signal4", "signal5"]) gray[name] = colors.empty;
+  return Object.assign({}, colors, gray);
 }
 
 function supportsGlass() {
@@ -82,7 +93,11 @@ async function rpc(key, method, params) {
 
   const text = await request.loadString();
   const status = request.response.statusCode;
-  if (status === 401 || status === 403) throw new Error("Key 无效或已过期");
+  if (status === 401 || status === 403) {
+    const error = new Error("Key 无效或已过期，请在 Scriptable 里更换");
+    error.name = "AuthError";
+    throw error;
+  }
   if (status !== 200) throw new Error(`面板返回 ${status}`);
   const payload = JSON.parse(text);
   if (payload.error) throw new Error(payload.error.message || "接口出错");
@@ -248,7 +263,7 @@ async function loadData(key, wanted, withPing) {
     FileManager.local().writeString(cachePath(), JSON.stringify({ at: Date.now(), nodes, pings }));
     return { at: Date.now(), stale: false, nodes, node, ping: pings[node.uuid] || [] };
   } catch (error) {
-    if (!old || !old.nodes) throw error;
+    if (error.name === "AuthError" || !old || !old.nodes) throw error;
     const node = pickNode(old.nodes, wanted);
     return { at: old.at, stale: true, nodes: old.nodes, node, ping: (old.pings || {})[node.uuid] || [] };
   }
@@ -349,9 +364,11 @@ function billingOf(node) {
 function widgetSize(family) {
   const screen = Device.screenSize();
   const short = Math.min(screen.width, screen.height);
+  const long = Math.max(screen.width, screen.height);
   let sizes = { small: 141, wide: 305.5 };
   if (!Device.isPad()) sizes = short >= 390 ? { small: 158, wide: 338 } : { small: 141, wide: 292 };
   else if (short >= 1000) sizes = { small: 170, wide: 378.5 };
+  else if (short >= 820 && long >= 1180) sizes = { small: 155, wide: 342 };
   else if (short >= 820) sizes = { small: 150, wide: 327.5 };
   else if (short >= 800) sizes = { small: 146, wide: 320.5 };
   if (family === "small") return { width: sizes.small, height: sizes.small };
@@ -412,6 +429,7 @@ function addHeader(parent, node, colors, k, width) {
   addIcon(header, node.online ? "circle.fill" : "xmark.circle.fill", (node.online ? 9 : 12) * k, node.online ? colors.success : colors.error);
   header.addSpacer(7 * k);
   addText(header, node.name, Font.boldSystemFont(14 * k), colors.text, 0.8);
+  header.addSpacer(6 * k);
   header.addSpacer();
   if (node.region) addText(header, node.region, Font.systemFont(14 * k), colors.text);
 }
@@ -472,11 +490,11 @@ function addPanel(parent, lines, colors, k, width) {
   panel.backgroundColor = colors.panel;
   panel.cornerRadius = 8 * k;
   panel.setPadding(4 * k, 7 * k, 4 * k, 7 * k);
-  for (const [icon, text, color] of lines) {
+  for (const [icon, text, color, textColor] of lines) {
     const line = row(panel, width - 14 * k, 15 * k);
     addIcon(line, icon, 8 * k, color);
     line.addSpacer(4 * k);
-    addText(line, text, Font.systemFont(10 * k), color, 0.6);
+    addText(line, text, Font.systemFont(10 * k), textColor || color, 0.6);
     line.addSpacer();
   }
 }
@@ -485,8 +503,8 @@ function addPanels(parent, node, colors, k, width) {
   const billing = billingOf(node);
   const panels = [
     [
-      ["chevron.up", `${formatBytes(node.netOut)}/s`, colors.success],
-      ["chevron.down", `${formatBytes(node.netIn)}/s`, colors.info],
+      ["chevron.up", `${formatBytes(node.netOut)}/s`, colors.success, colors.upText],
+      ["chevron.down", `${formatBytes(node.netIn)}/s`, colors.info, colors.downText],
     ],
     [
       ["arrow.up", formatBytes(node.totalUp), colors.muted],
@@ -563,16 +581,19 @@ function addTags(parent, node, colors, k, width) {
 }
 
 /** 大号：完整卡片 */
-function drawLarge(widget, data, colors, size) {
+function drawLarge(widget, data, baseColors, size) {
   const { node, ping } = data;
   const k = size.width / 342;
   const width = size.width - 28 * k;
   const metrics = metricsOf(node);
+  const colors = node.online ? baseColors : dimmed(baseColors);
+  // 有延迟数据时让各段均匀铺满，没有时保持紧凑
+  const gap = () => (ping.length ? widget.addSpacer() : widget.addSpacer(10 * k));
   widget.setPadding(12 * k, 14 * k, 12 * k, 14 * k);
-  addHeader(widget, node, colors, k, width);
+  addHeader(widget, node, baseColors, k, width);
   widget.addSpacer(6 * k);
-  addChips(widget, data, colors, k, width);
-  widget.addSpacer(9 * k);
+  addChips(widget, data, baseColors, k, width);
+  gap();
   const half = (width - 16 * k) / 2;
   [[metrics.cpu, metrics.memory], [metrics.disk, metrics.traffic]].forEach((pair, index) => {
     if (index) widget.addSpacer(7 * k);
@@ -581,10 +602,10 @@ function drawLarge(widget, data, colors, size) {
     line.addSpacer(16 * k);
     addMetric(line, pair[1], colors, k, half, true);
   });
-  widget.addSpacer(9 * k);
+  gap();
   addPanels(widget, node, colors, k, width);
   if (ping.length) {
-    widget.addSpacer(7 * k);
+    gap();
     const line = row(widget, width);
     const each = (width - 6 * k) / 2;
     addPingColumn(line, "延迟", ping, "latency", colors, k, each);
@@ -592,22 +613,23 @@ function drawLarge(widget, data, colors, size) {
     addPingColumn(line, "丢包", ping, "loss", colors, k, each);
   }
   if (node.tags.trim()) {
-    widget.addSpacer(8 * k);
+    gap();
     addTags(widget, node, colors, k, width);
   }
-  widget.addSpacer();
+  if (!ping.length) widget.addSpacer();
 }
 
 /** 中号：四项指标加流量面板 */
-function drawMedium(widget, data, colors, size) {
+function drawMedium(widget, data, baseColors, size) {
   const { node } = data;
+  const colors = node.online ? baseColors : dimmed(baseColors);
   const k = Math.min(size.width / 342, size.height / 155);
   const width = size.width - 28 * k;
   const metrics = metricsOf(node);
   widget.setPadding(10 * k, 14 * k, 10 * k, 14 * k);
-  addHeader(widget, node, colors, k, width);
+  addHeader(widget, node, baseColors, k, width);
   widget.addSpacer(4 * k);
-  addChips(widget, data, colors, k, width);
+  addChips(widget, data, baseColors, k, width);
   widget.addSpacer(8 * k);
   const gap = 12 * k;
   const each = (width - gap * 3) / 4;
@@ -721,6 +743,7 @@ async function createWidget(family, wanted) {
     else drawMedium(widget, data, colors, widgetSize(family));
   } catch (error) {
     const color = accessory ? Color.white() : colors.text;
+    if (!accessory) widget.setPadding(14, 14, 14, 14);
     addText(widget, "Komari", Font.boldSystemFont(13), color);
     const message = widget.addText(String(error.message || error));
     message.font = Font.systemFont(11);
