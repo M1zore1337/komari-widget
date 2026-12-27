@@ -4,6 +4,7 @@
 // 小组件参数（长按小组件 → 编辑 → Parameter）：
 //   节点名         Tokyo          留空则显示排在最前面的节点
 //   加信息档位     Tokyo 简约     可选 简约 / 标准 / 详细，不写则用下面 CONFIG.level
+//   小号用白字     Tokyo 白字     默认跟中号一样随系统深浅色变化，壁纸偏深时可以固定成白字
 //   圆形选指标     Tokyo 内存     可选 CPU / 内存 / 硬盘 / 流量
 //   超大号同时显示两台，参数里写的那台排在前面
 
@@ -55,7 +56,7 @@ const BACKGROUND = {
   dark: ["#1a2224", "#0a0e16"],
 };
 
-/** 固定用深色时，锁屏去色后文字仍是亮的，不会发暗 */
+/** 默认随系统深浅色变化；alwaysDark 固定用深色那一套（白字） */
 function makePalette(alwaysDark, glass) {
   const source = Object.assign({}, THEME, glass ? GLASS_OVERRIDES : {});
   const palette = {};
@@ -1150,13 +1151,14 @@ const LEVELS = [
 /** “Tokyo 简约” → { name: "Tokyo", level: "简约" }；圆形可写“Tokyo 内存” */
 function parseParameter(raw) {
   const words = String(raw || "").trim().split(/[\s|｜,，]+/).filter(Boolean);
-  const options = { name: "", level: CONFIG.level, metric: "" };
+  const options = { name: "", level: CONFIG.level, metric: "", white: false };
   while (words.length) {
     const word = words[words.length - 1];
     const level = LEVELS.find((item) => item.pattern.test(word));
     const metric = Object.keys(RING_METRICS).find((name) => name === word.toUpperCase());
     if (level) options.level = level.name;
     else if (metric) options.metric = metric;
+    else if (word === "白字") options.white = true;
     else break;
     words.pop();
   }
@@ -1188,15 +1190,15 @@ function newWidget() {
 
 async function createWidget(family, parameter, onError) {
   const widget = newWidget();
-  const { name, level, metric } = parseParameter(parameter);
+  const { name, level, metric, white } = parseParameter(parameter);
   const accessory = family.startsWith("accessory");
   const small = family === "small";
   // App 预览没有壁纸可透，透明背景只会变成一片白
   const glass = CONFIG.glass && config.runsInWidget && supportsGlass();
-  const colors = makePalette(small, glass);
-  // 锁屏上暗的字会变淡，浅色壁纸上看不清，次要文字也用亮色
-  if (small) colors.muted = colors.warningText = new Color("#ffffff", 0.85);
-  if (!accessory) applyBackground(widget, small, glass);
+  const alwaysDark = small && white;
+  const colors = makePalette(alwaysDark, glass);
+  if (alwaysDark) colors.muted = colors.warningText = new Color("#ffffff", 0.85);
+  if (!accessory) applyBackground(widget, alwaysDark, glass);
   try {
     if (!Keychain.contains(KEY_NAME)) throw new Error("请先在 Scriptable 里运行一次并填写 Key");
     const extra = family.startsWith("extraLarge");
