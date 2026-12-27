@@ -513,7 +513,7 @@ function addChips(parent, data, colors, k, width) {
   const chips = row(parent, width, 17 * k);
   addChip(chips, node.online ? `在线 ${Math.floor(node.uptime / 86400)} 天` : `离线 · ${formatDateTime(node.lastSeen)}`, colors, k);
   chips.addSpacer(6 * k);
-  addText(chips, `${formatTime(data.at)}${data.stale ? ` 的数据 · ${data.reason}` : ""}`, Font.systemFont(10 * k), data.stale ? colors.warning : colors.muted);
+  addRefreshTime(chips, data, colors, k, 10, `${formatTime(data.at)}${data.stale ? ` 的数据 · ${data.reason}` : ""}`);
   chips.addSpacer();
   if (billing) addChip(chips, billing.price, colors, k);
 }
@@ -680,6 +680,18 @@ function speedText(node) {
   return `↑${formatShort(node.netOut)} ↓${formatShort(node.netIn)}`;
 }
 
+/** “↻ 16:52”，点它重新取数据。旧版 Scriptable 没有这个接口，就只显示时间 */
+function addRefreshTime(parent, data, colors, k, size, note) {
+  const button = row(parent, 0, size * 1.7 * k);
+  const color = data.stale ? colors.warningText || colors.warning : colors.muted;
+  if (typeof button.setAction === "function") {
+    button.setAction("刷新", { id: "refresh" });
+    addIcon(button, "arrow.clockwise", size * 0.95 * k, color);
+    button.addSpacer(3 * k);
+  }
+  addText(button, note || timeText(data), Font.systemFont(size * k), color, 0.7);
+}
+
 function timeText(data) {
   return `${data.stale ? "旧 " : ""}${formatTime(data.at)}`;
 }
@@ -792,7 +804,7 @@ function addMediumHeader(parent, data, colors, k, width) {
   header.addSpacer(8 * k);
   addChip(header, node.online ? `在线 ${Math.floor(node.uptime / 86400)} 天` : `离线 · ${formatDateTime(node.lastSeen)}`, colors, k);
   header.addSpacer();
-  addText(header, timeText(data), Font.systemFont(10 * k), data.stale ? colors.warning : colors.muted);
+  addRefreshTime(header, data, colors, k, 10);
   if (node.region) {
     header.addSpacer(7 * k);
     addText(header, node.region, Font.systemFont(14 * k), colors.text);
@@ -1024,10 +1036,10 @@ function drawSmall(widget, data, colors, size, level) {
   }
 
   widget.addSpacer();
-  const foot = row(widget, width, 12 * k);
+  const foot = row(widget, width, 16 * k);
   if (node.online || data.stale) addText(foot, speedOrReason(data), Font.mediumSystemFont(9.5 * k), colors.text, 0.7);
   foot.addSpacer();
-  addText(foot, timeText(data), Font.systemFont(9.5 * k), colors.muted);
+  addRefreshTime(foot, data, colors, k, 9.5);
 }
 
 // ---- 锁屏长条、圆形、单行
@@ -1184,7 +1196,7 @@ async function createWidget(family, parameter, onError) {
   const glass = CONFIG.glass && config.runsInWidget && supportsGlass();
   const colors = makePalette(small, glass);
   // 锁屏上暗的字会变淡，浅色壁纸上看不清，次要文字也用亮色
-  if (small) colors.muted = new Color("#ffffff", 0.85);
+  if (small) colors.muted = colors.warningText = new Color("#ffffff", 0.85);
   if (!accessory) applyBackground(widget, small, glass);
   try {
     if (!Keychain.contains(KEY_NAME)) throw new Error("请先在 Scriptable 里运行一次并填写 Key");
