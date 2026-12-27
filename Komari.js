@@ -542,7 +542,9 @@ function addMetric(parent, metric, colors, k, width, showSub, shortSub) {
   const head = row(box, width, 14 * k);
   addText(head, metric.label, Font.systemFont(11 * k), colors.muted);
   head.addSpacer();
-  addText(head, metric.text || `${metric.value.toFixed(1)}%`, Font.mediumSystemFont(11 * k), colors.text);
+  // 窄格子放不下“内存 71.6%”，两位数以上就不带小数
+  const digits = width < 68 * k && metric.value >= 9.95 ? 0 : 1;
+  addText(head, metric.text || `${metric.value.toFixed(digits)}%`, Font.mediumSystemFont(11 * k), colors.text, 0.7);
   box.addSpacer(3 * k);
   addBar(box, metric.value, colors[metric.status], colors.track, width, 4 * k);
   if (showSub) {
@@ -818,9 +820,8 @@ function addPingPanel(parent, ping, colors, k, width, height) {
   panel.backgroundColor = colors.panel;
   panel.cornerRadius = 8 * k;
   panel.setPadding(4 * k, 8 * k, 4 * k, 8 * k);
-  panel.addSpacer();
   ping.forEach((item, index) => {
-    if (index) panel.addSpacer();
+    if (index) panel.addSpacer(6 * k);
     const line = row(panel, inner, 13 * k);
     const dot = line.addStack();
     dot.size = new Size(6 * k, 6 * k);
@@ -835,7 +836,6 @@ function addPingPanel(parent, ping, colors, k, width, height) {
     addText(loss, `${item.loss.toFixed(1)}%`, Font.systemFont(10 * k), colors.muted, 0.7);
     addSignalBars(panel, item.history, "latency", colors, inner, 6 * k);
   });
-  panel.addSpacer();
 }
 
 /** 底部一条：网速、累计流量、剩余周期 */
@@ -878,7 +878,7 @@ function drawMedium(box, data, baseColors, size, level) {
     const half = ping.length ? (width - 12 * k) * 0.52 : width;
     const body = row(box, width, 78 * k);
     const left = column(body, half, 78 * k);
-    addMetricGrid(left, metrics, half, 12 * k, () => left.addSpacer(), (line, metric, each) =>
+    addMetricGrid(left, metrics, half, 12 * k, () => left.addSpacer(6 * k), (line, metric, each) =>
       addMetric(line, metric, colors, k, each, true, ping.length > 0)
     );
     if (ping.length) {
@@ -966,27 +966,26 @@ function addPingRow(parent, item, colors, k, width) {
     if (right) box.addSpacer();
     return box;
   };
-  const label = cell(22);
-  addText(label, item.label, Font.systemFont(9.5 * k), colors.muted, 0.7);
-  label.addSpacer();
+  // 四格宽度 21 + 40 + 37 + 31，正好铺满一行
+  addText(cell(21), item.label, Font.systemFont(9.5 * k), colors.muted, 0.7);
 
   const bars = line.addStack();
   bars.layoutHorizontally();
   bars.bottomAlignContent();
-  bars.size = new Size(43 * k, 9 * k);
-  let used = 0;
+  bars.size = new Size(40 * k, 9 * k);
+  bars.addSpacer(2 * k);
+  let used = 2 * k;
   for (const [index, point] of item.history.entries()) {
     if (index) bars.addSpacer(0.6 * k);
-    used += (index ? 2.1 : 1.5) * k;
+    used += (index ? 1.9 : 1.3) * k;
     const bar = bars.addStack();
     const level = point.latency === null ? 0 : Math.min(1, point.latency / 250);
-    bar.size = new Size(1.5 * k, Math.max(1.5, 9 * level) * k);
+    bar.size = new Size(1.3 * k, Math.max(1.5, 9 * level) * k);
     bar.backgroundColor = colors[latencySignal(point.latency)];
   }
-  bars.addSpacer(Math.max(0, 43 * k - used));
-  line.addSpacer();
-  addText(cell(33, true), `${Math.round(item.latency)}ms`, Font.semiboldSystemFont(9.5 * k), colors.text, 0.7);
-  addText(cell(26, true), `${item.loss > 0 && item.loss < 10 ? item.loss.toFixed(1) : Math.round(item.loss)}%`, Font.systemFont(9.5 * k), colors.muted, 0.7);
+  bars.addSpacer(Math.max(0, 40 * k - used));
+  addText(cell(37, true), `${Math.round(item.latency)}ms`, Font.semiboldSystemFont(9.5 * k), colors.text, 0.7);
+  addText(cell(31, true), `${item.loss > 0 && item.loss < 10 ? item.loss.toFixed(1) : Math.round(item.loss)}%`, Font.systemFont(9.5 * k), colors.muted, 0.7);
 }
 
 function drawSmall(widget, data, colors, size, level) {
@@ -1003,7 +1002,7 @@ function drawSmall(widget, data, colors, size, level) {
   header.addSpacer();
   const uptime = node.online ? `${Math.floor(node.uptime / 86400)} 天` : "离线";
   const corner = level === "简约" ? uptime : [regionCode(node.region), uptime].filter(Boolean).join(" · ");
-  addText(header, corner, Font.systemFont(9.5 * k), colors.muted);
+  addText(header, corner, Font.systemFont(9.5 * k), colors.muted, 0.7);
 
   if (!node.online) {
     widget.addSpacer(7 * k);
