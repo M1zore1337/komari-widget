@@ -686,13 +686,12 @@ function speedText(node) {
   return `↑${formatShort(node.netOut)} ↓${formatShort(node.netIn)}`;
 }
 
-/** “↻ 16:52”，点它重新取数据。旧版 Scriptable 没有这个接口，就只显示时间 */
+/** 更新时间。点卡片是打开网站时，前面加 ↻ 作为刷新键；整张卡片都能刷新时只显示时间 */
 function addRefreshTime(parent, data, colors, k, size, note) {
   const button = row(parent, 0, size * 1.7 * k);
   const color = data.stale ? colors.warningText || colors.warning : colors.muted;
-  if (typeof button.setAction === "function") {
-    // 整张卡片已经是刷新键时，这里只留图标
-    if (!data.wholeTap) button.setAction("刷新", { id: "refresh" });
+  if (!data.wholeTap && typeof button.setAction === "function") {
+    button.setAction("刷新", { id: "refresh" });
     addIcon(button, "arrow.clockwise", size * 0.95 * k, color);
     button.addSpacer(3 * k);
   }
