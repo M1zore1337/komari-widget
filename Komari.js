@@ -671,37 +671,44 @@ function drawSmall(widget, data, colors, size) {
   addText(foot, `${data.stale ? "旧 " : ""}${formatTime(data.at)}`, Font.systemFont(9.5 * k), colors.muted);
 }
 
-/** 锁屏长条、圆形、单行，颜色由系统决定 */
+/** 锁屏上用白色，由系统再处理；App 预览是浅色底，要跟随外观才看得见 */
+function accessoryInk() {
+  return config.runsInWidget ? Color.white() : Color.dynamic(Color.black(), Color.white());
+}
+
+/** 锁屏长条、圆形、单行 */
 function drawAccessory(widget, data, family) {
   const { node, nodes } = data;
-  const white = Color.white();
+  const ink = accessoryInk();
   const state = node.online ? "在线" : "离线";
   const metrics = metricsOf(node);
   if (family === "accessoryInline") {
-    addText(widget, node.online ? `${node.name} CPU ${Math.round(node.cpu)}%` : `${node.name} 离线`, Font.body(), white);
+    addText(widget, node.online ? `${node.name} CPU ${Math.round(node.cpu)}%` : `${node.name} 离线`, Font.body(), ink);
     return;
   }
   if (family === "accessoryCircular") {
     widget.addAccessoryWidgetBackground = true;
     const online = nodes.filter((item) => item.online).length;
     const top = widget.addText(`${online}/${nodes.length}`);
+    top.textColor = ink;
     top.font = Font.boldSystemFont(17);
     top.centerAlignText();
     const bottom = widget.addText("在线");
+    bottom.textColor = ink;
     bottom.font = Font.systemFont(10);
     bottom.centerAlignText();
     return;
   }
   const head = row(widget);
-  addIcon(head, node.online ? "circle.fill" : "xmark.circle.fill", node.online ? 8 : 12, white);
+  addIcon(head, node.online ? "circle.fill" : "xmark.circle.fill", node.online ? 8 : 12, ink);
   head.addSpacer(5);
-  addText(head, `${node.name} ${state}`, Font.semiboldSystemFont(14), white, 0.7);
+  addText(head, `${node.name} ${state}`, Font.semiboldSystemFont(14), ink, 0.7);
   if (!node.online) {
-    addText(widget, `最后更新 ${formatDateTime(node.lastSeen)}`, Font.systemFont(12), white, 0.7);
+    addText(widget, `最后更新 ${formatDateTime(node.lastSeen)}`, Font.systemFont(12), ink, 0.7);
     return;
   }
-  addText(widget, `CPU ${Math.round(node.cpu)}%  内存 ${Math.round(metrics.memory.value)}%`, Font.systemFont(13), white, 0.7);
-  addText(widget, `↑${formatShort(node.netOut)} ↓${formatShort(node.netIn)}  ${data.stale ? "旧 " : ""}${formatTime(data.at)}`, Font.systemFont(12), white, 0.7);
+  addText(widget, `CPU ${Math.round(node.cpu)}%  内存 ${Math.round(metrics.memory.value)}%`, Font.systemFont(13), ink, 0.7);
+  addText(widget, `↑${formatShort(node.netOut)} ↓${formatShort(node.netIn)}  ${data.stale ? "旧 " : ""}${formatTime(data.at)}`, Font.systemFont(12), ink, 0.7);
 }
 
 function applyBackground(widget, alwaysDark, glass) {
@@ -726,11 +733,12 @@ function newWidget() {
   return widget;
 }
 
-async function createWidget(family, wanted) {
+async function createWidget(family, wanted, onError) {
   const widget = newWidget();
   const accessory = family.startsWith("accessory");
   const small = family === "small";
-  const glass = CONFIG.glass && supportsGlass();
+  // App 预览没有壁纸可透，透明背景只会变成一片白
+  const glass = CONFIG.glass && config.runsInWidget && supportsGlass();
   const colors = makePalette(small, glass);
   if (!accessory) applyBackground(widget, small, glass);
   try {
@@ -742,7 +750,9 @@ async function createWidget(family, wanted) {
     else if (large) drawLarge(widget, data, colors, widgetSize("large"));
     else drawMedium(widget, data, colors, widgetSize(family));
   } catch (error) {
-    const color = accessory ? Color.white() : colors.text;
+    console.error(error);
+    if (onError) onError(error);
+    const color = accessory ? accessoryInk() : colors.text;
     if (!accessory) widget.setPadding(14, 14, 14, 14);
     addText(widget, "Komari", Font.boldSystemFont(13), color);
     const message = widget.addText(String(error.message || error));
@@ -806,8 +816,10 @@ async function runInApp() {
     if (files.fileExists(cachePath())) files.remove(cachePath());
   } else if (choice >= 0) {
     const [, family, present] = previews[choice];
-    const widget = await createWidget(family, "");
-    await widget[present]();
+    let failure = null;
+    const widget = await createWidget(family, "", (error) => (failure = error));
+    if (failure) await tell("没能生成卡片", String(failure.message || failure));
+    else await widget[present]();
   }
 }
 
