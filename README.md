@@ -2,15 +2,31 @@
 
 把 [Komari](https://github.com/komari-monitor/komari) 探针卡片放到 iPad / iPhone 的锁屏、主屏幕和“今天”视图。基于 [Scriptable](https://apps.apple.com/app/id1405459188)，不需要自签，也不需要开发者账号。
 
-布局、配色和变色阈值取自 [Komari-Glass](https://github.com/imengying/Komari-Glass) 主题。
+> **卡片样式来自 [Komari-Glass](https://github.com/imengying/Komari-Glass) 主题**（作者 imengying，MIT 许可证）。布局、配色和变色阈值都取自它，在这里用 Scriptable 重新画了一遍。
+
+想在 Windows 上看，可以用 [komari-desktop](https://github.com/M1zore1337/komari-desktop)。
 
 ![预览](docs/preview.png)
 
 <sub>预览图由电脑模拟渲染，数据是虚构的，实际字体和图标以设备为准。</sub>
 
+## 获取 API Key
+
+需要 Komari 1.7.0 或更高版本。
+
+1. 登录 Komari 后台，打开左侧的 **API 密钥和 MCP**。
+2. 点 **创建 API 密钥**，填一个名称，比如 `iPad 小组件`。
+3. **权限作用域**只留 **节点只读（`nodes:read`）**，默认勾的就是它。不要勾其他权限。
+4. **有效期**默认是 90 天，到期后要换新的 Key。不想换就选“永不过期”。
+5. **开启数据脱敏**保持打开。
+6. 开了两步验证的话，填一次验证码，然后创建。
+7. 复制 `kmk_` 开头的密钥。**它只显示这一次**，关掉弹窗就看不到了。
+
+Key 泄露了，或者不再使用，在同一个页面吊销就行。
+
 ## 安装
 
-1. 在 Komari 后台新建 API Key，权限只勾 **节点只读（`nodes:read`）**，保持数据脱敏开启。
+1. 按上面的步骤准备好 API Key。
 2. 在 Scriptable 里新建脚本，粘贴 [`Komari.js`](Komari.js) 的全部内容，命名为 `Komari`。
 3. 运行一次，填写面板地址和 Key。连接成功后才会保存，两者都只存在本机钥匙串里。
 4. 添加 Scriptable 小组件，Script 选 `Komari`。
@@ -68,8 +84,8 @@
 
 ## 致谢
 
-- [Komari](https://github.com/komari-monitor/komari)
-- [Komari-Glass](https://github.com/imengying/Komari-Glass)，MIT 许可证，见 [LICENSE-Komari-Glass](LICENSE-Komari-Glass)
+- [Komari-Glass](https://github.com/imengying/Komari-Glass)：卡片的布局、配色和变色阈值，MIT 许可证，见 [LICENSE-Komari-Glass](LICENSE-Komari-Glass)
+- [Komari](https://github.com/komari-monitor/komari)：探针和面板
 
 ## 许可证
 
