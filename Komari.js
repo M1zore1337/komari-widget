@@ -5,6 +5,7 @@
 //   节点名         Tokyo        留空则显示排在最前面的节点
 //   加信息档位     Tokyo 简约   可选 简约 / 标准 / 详细，不写则用下面 CONFIG.level
 //   小号用白字     Tokyo 白字   默认跟中号一样随系统深浅色变化，壁纸偏深时可以固定成白字
+//   锁屏上的小号   Tokyo 锁屏   不垫深色底。脚本分不清小号在锁屏还是桌面，需要写明；“白字”也不垫
 //   圆形选指标     Tokyo 内存   可选 CPU / 内存 / 硬盘 / 流量
 //   超大号同时显示两台，参数里写的那台排在前面
 
@@ -12,6 +13,8 @@ const CONFIG = {
   // true：液态玻璃，透出壁纸（需 iPadOS 27.2 以上，低版本自动改用主题底色）
   // false：始终使用主题底色
   glass: true,
+  // 深色模式下垫在玻璃和文字之间的深色有多浓，0 到 1。越大字越清楚，越小越透，0 为不垫
+  glassShade: 0.7,
   // 默认信息档位：简约 / 标准 / 详细
   level: "详细",
   // 点卡片做什么：刷新 / 网站。选“网站”时，点时间旁的 ↻ 仍可刷新
@@ -60,14 +63,22 @@ const GLASS_OVERRIDES = {
   muted: ["#2a353b", 1, "#e4e9e7", 1],
 };
 
+// 深色模式用白字，壁纸偏浅时玻璃也是浅的，不垫一层就看不见字。锁屏由系统上色，不垫
+const SHADE_OVERRIDES = {
+  shade: ["#0a0e16", 0, "#0a0e16", CONFIG.glassShade],
+  chip: ["#ffffff", 0.3, "#ffffff", 0.1],
+  warningText: ["#8a5200", 1, "#ffd48a", 1],
+  error: ["#dc3f4f", 1, "#ff97a6", 1],
+};
+
 const BACKGROUND = {
   light: ["#f8fafb", "#e4eaee"],
   dark: ["#1a2224", "#0a0e16"],
 };
 
 /** 默认随系统深浅色变化；alwaysDark 固定用深色那一套（白字） */
-function makePalette(alwaysDark, glass) {
-  const source = Object.assign({}, THEME, glass ? GLASS_OVERRIDES : {});
+function makePalette(alwaysDark, glass, shaded) {
+  const source = Object.assign({}, THEME, glass ? GLASS_OVERRIDES : {}, shaded ? SHADE_OVERRIDES : {});
   const palette = {};
   for (const name of Object.keys(source)) {
     const [light, lightAlpha, dark, darkAlpha] = source[name];
@@ -1214,7 +1225,7 @@ const LEVELS = [
 /** “Tokyo 简约” → { name: "Tokyo", level: "简约" }；圆形可写“Tokyo 内存” */
 function parseParameter(raw) {
   const words = String(raw || "").trim().split(/[\s|｜,，]+/).filter(Boolean);
-  const options = { name: "", level: CONFIG.level, metric: "", white: false };
+  const options = { name: "", level: CONFIG.level, metric: "", white: false, lock: false };
   while (words.length) {
     const word = words[words.length - 1];
     const level = LEVELS.find((item) => item.pattern.test(word));
@@ -1222,11 +1233,26 @@ function parseParameter(raw) {
     if (level) options.level = level.name;
     else if (metric) options.metric = metric;
     else if (word === "白字") options.white = true;
+    else if (word === "锁屏") options.lock = true;
     else break;
     words.pop();
   }
   options.name = words.join(" ");
   return options;
+}
+
+/** 铺满整个小组件的衬底，返回里面放内容的一层。透明模式下系统会丢掉小组件自己的背景，只能画在内容里 */
+function addShade(widget, color) {
+  const shade = column(widget);
+  shade.backgroundColor = color;
+  // 尺寸是估算的，四周用占位撑满，免得衬底边缘露出一圈
+  shade.addSpacer();
+  const middle = row(shade);
+  middle.addSpacer();
+  const content = column(middle);
+  middle.addSpacer();
+  shade.addSpacer();
+  return content;
 }
 
 function applyBackground(widget, alwaysDark, glass) {
@@ -1253,22 +1279,23 @@ function newWidget() {
 
 async function createWidget(family, parameter, onError) {
   const widget = newWidget();
-  const { name, level, metric, white } = parseParameter(parameter);
+  const { name, level, metric, white, lock } = parseParameter(parameter);
   const accessory = family.startsWith("accessory");
   const small = family === "small";
   // App 预览没有壁纸可透，透明背景只会变成一片白
   const glass = CONFIG.glass && config.runsInWidget && supportsGlass();
   const alwaysDark = small && white;
-  const colors = makePalette(alwaysDark, glass);
+  const shaded = glass && !accessory && !(small && (lock || white));
+  const colors = makePalette(alwaysDark, glass, shaded);
   if (alwaysDark) colors.muted = colors.warningText = new Color("#ffffff", 0.85);
   if (!accessory) applyBackground(widget, alwaysDark, glass);
   const size = widgetSize(family);
   let root = widget;
   let wholeTap = false;
-  if (!accessory && CONFIG.tap === "刷新") {
-    const card = column(widget, size.width, size.height);
+  if (!accessory && (shaded || CONFIG.tap === "刷新")) {
+    const card = column(shaded ? addShade(widget, colors.shade) : widget, size.width, size.height);
     // 旧版 Scriptable 没有这个接口，退回点击打开网站
-    if (typeof card.setAction === "function") {
+    if (CONFIG.tap === "刷新" && typeof card.setAction === "function") {
       card.setAction("刷新", { id: "refresh" });
       wholeTap = true;
     }
